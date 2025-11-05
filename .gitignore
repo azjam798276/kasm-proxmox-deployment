@@ -1,0 +1,70 @@
+# Terraform
+.terraform/
+.terraform.lock.hcl
+terraform.tfstate
+terraform.tfstate.backup
+*.tfvars
+!terraform.tfvars.example
+.terraformrc
+terraform.rc
+
+# Ansible
+*.retry
+ansible/inventory.yml
+!ansible/inventory.example.yml
+ansible/host_vars/*.yml
+!ansible/host_vars/.gitkeep
+ansible/.vault_pass
+.vault_pass
+
+# SSH Keys
+*.pem
+*.key
+id_rsa*
+
+# Secrets and Credentials
+*.secret
+*.password
+secrets/
+credentials/
+
+# Backups
+backups/
+*.tar
+*.tar.gz
+*.backup
+
+# Logs
+*.log
+logs/
+
+# OS Files
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+*~
+
+# IDE/Editor
+.vscode/
+.idea/
+*.iml
+.project
+.settings/
+.classpath
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+env/
+venv/
+.venv
+pip-log.txt
+
+# Temporary files
+tmp/
+temp/
+*.tmp

@@ -1,0 +1,31 @@
+# Proxmox Connection Settings
+proxmox_api_url  = "https://192.168.1.100:8006"
+proxmox_user     = "root@pam"
+proxmox_password = "your-proxmox-password-here"
+proxmox_insecure = true  # Set to false if using valid TLS cert
+proxmox_node     = "proxmox"
+
+# VM Resource Configuration
+template_vm_id = 9001
+vm_cores       = 4
+vm_memory      = 8192
+boot_disk_size = 50
+
+# Network Configuration
+vm_ip_address  = "192.168.1.201"
+vm_ip_netmask  = 24
+vm_gateway     = "192.168.1.1"
+network_bridge = "vmbr0"
+
+# SSH Configuration
+vm_username         = "ubuntu"
+ssh_public_key_path = "~/.ssh/id_rsa.pub"
+
+# Storage Configuration
+boot_disk_datastore = "local-lvm"
+
+# GPU Passthrough Configuration
+# These IDs must match the resource mappings created in Proxmox UI
+# (Datacenter -> Resource Mappings)
+gpu_mapping_id       = "gpu0"  # Primary GPU device
+gpu_audio_mapping_id = "gpu1"  # GPU HDMI audio device

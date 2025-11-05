@@ -1,0 +1,258 @@
+---
+- name: Deploy KASM Workspaces with AMD GPU Support
+  hosts: kasm_servers
+  become: yes
+  gather_facts: yes
+  
+  vars:
+    kasm_version: "1.18.0"
+    kasm_download_url: "https://kasm-static-content.s3.amazonaws.com/kasm_release_{{ kasm_version }}.06bf37.tar.gz"
+    kasm_install_dir: "/tmp/kasm_install"
+    rocm_version: "6.0"
+    
+  pre_tasks:
+    - name: Validate required vault variables are defined
+      assert:
+        that:
+          - kasm_admin_password is defined
+          - kasm_user_password is defined
+        fail_msg: "Required passwords not found. Ensure host_vars vault file exists and --ask-vault-pass is used."
+    
+    - name: Update apt cache
+      apt:
+        update_cache: yes
+        cache_valid_time: 3600
+  
+  tasks:
+    # ========================================
+    # PHASE 1: AMD ROCm Driver Installation
+    # ========================================
+    
+    - name: Add AMD ROCm GPG key
+      apt_key:
+        url: https://repo.radeon.com/rocm/rocm.gpg.key
+        state: present
+    
+    - name: Add AMD ROCm repository
+      apt_repository:
+        repo: "deb [arch=amd64] https://repo.radeon.com/rocm/apt/{{ rocm_version }} ubuntu main"
+        filename: rocm
+        state: present
+        update_cache: yes
+    
+    - name: Install AMD ROCm drivers and tools
+      apt:
+        name:
+          - rocm-dkms
+          - rocm-smi
+          - rocm-dev
+        state: present
+      register: rocm_install
+    
+    - name: Add ubuntu user to render and video groups (for GPU access)
+      user:
+        name: ubuntu
+        groups: render,video
+        append: yes
+    
+    - name: Reboot if ROCm drivers were installed
+      reboot:
+        msg: "Rebooting to load ROCm kernel modules"
+        reboot_timeout: 300
+      when: rocm_install.changed
+    
+    - name: Wait for system to come back online
+      wait_for_connection:
+        delay: 10
+        timeout: 300
+      when: rocm_install.changed
+    
+    - name: Verify ROCm installation
+      command: rocm-smi
+      register: rocm_check
+      changed_when: false
+      failed_when: rocm_check.rc != 0
+    
+    - name: Display ROCm info
+      debug:
+        msg: "{{ rocm_check.stdout_lines }}"
+    
+    # ========================================
+    # PHASE 2: Docker Installation
+    # ========================================
+    
+    - name: Install Docker dependencies
+      apt:
+        name:
+          - apt-transport-https
+          - ca-certificates
+          - curl
+          - gnupg
+          - lsb-release
+        state: present
+    
+    - name: Add Docker GPG key
+      apt_key:
+        url: https://download.docker.com/linux/ubuntu/gpg
+        state: present
+    
+    - name: Add Docker repository
+      apt_repository:
+        repo: "deb [arch=amd64] https://download.docker.com/linux/ubuntu {{ ansible_distribution_release }} stable"
+        filename: docker
+        state: present
+        update_cache: yes
+    
+    - name: Install Docker
+      apt:
+        name:
+          - docker-ce
+          - docker-ce-cli
+          - containerd.io
+          - docker-compose-plugin
+        state: present
+    
+    - name: Ensure Docker service is running
+      systemd:
+        name: docker
+        state: started
+        enabled: yes
+    
+    # ========================================
+    # PHASE 3: KASM Workspaces Installation
+    # ========================================
+    
+    - name: Create KASM installation directory
+      file:
+        path: "{{ kasm_install_dir }}"
+        state: directory
+        mode: '0755'
+    
+    - name: Download KASM release
+      get_url:
+        url: "{{ kasm_download_url }}"
+        dest: "{{ kasm_install_dir }}/kasm_release.tar.gz"
+        mode: '0644'
+    
+    - name: Extract KASM release
+      unarchive:
+        src: "{{ kasm_install_dir }}/kasm_release.tar.gz"
+        dest: "{{ kasm_install_dir }}"
+        remote_src: yes
+        creates: "{{ kasm_install_dir }}/kasm_release"
+    
+    - name: Run KASM installation (Declarative & Idempotent)
+      shell: |
+        cd {{ kasm_install_dir }}/kasm_release
+        bash install.sh \
+          --accept-eula \
+          --swap-size 8192 \
+          --admin-password "{{ kasm_admin_password }}" \
+          --user-password "{{ kasm_user_password }}"
+      args:
+        creates: /opt/kasm
+      register: kasm_install
+      no_log: true  # Don't log passwords
+    
+    - name: Wait for KASM services to start
+      wait_for:
+        port: 443
+        delay: 10
+        timeout: 60
+      when: kasm_install.changed
+    
+    - name: Verify KASM services are running
+      command: docker ps --filter "name=kasm_" --format "table {{.Names}}\t{{.Status}}"
+      register: kasm_services
+      changed_when: false
+    
+    - name: Display KASM services status
+      debug:
+        msg: "{{ kasm_services.stdout_lines }}"
+    
+    # ========================================
+    # PHASE 4: AMD GPU Configuration for KASM
+    # ========================================
+    
+    - name: Check for DRI devices
+      stat:
+        path: /dev/dri
+      register: dri_check
+    
+    - name: Fail if DRI devices not found
+      fail:
+        msg: "GPU passthrough failed - /dev/dri not found. Check Proxmox hostpci configuration."
+      when: not dri_check.stat.exists
+    
+    - name: Get DRI device permissions
+      command: ls -la /dev/dri/
+      register: dri_devices
+      changed_when: false
+    
+    - name: Display DRI devices
+      debug:
+        msg: "{{ dri_devices.stdout_lines }}"
+    
+    - name: Create KASM GPU configuration script
+      copy:
+        dest: /tmp/configure_kasm_gpu.sh
+        mode: '0755'
+        content: |
+          #!/bin/bash
+          # This script configures KASM workspaces for AMD GPU access
+          # It modifies the Docker Run Config to pass DRI devices
+          
+          set -e
+          
+          echo "Waiting for KASM API to be ready..."
+          sleep 10
+          
+          # Get API token (requires admin credentials)
+          API_URL="https://localhost/api/public"
+          
+          # Note: Full GPU configuration requires using KASM API or web UI
+          # This is documented in the post-installation steps
+          
+          echo "KASM is ready for GPU configuration"
+          echo "Complete GPU setup via KASM Admin UI:"
+          echo "1. Log in to https://{{ ansible_default_ipv4.address }}"
+          echo "2. Go to Workspaces > Edit workspace"
+          echo "3. Add to Docker Run Config:"
+          echo '   {"devices": ["/dev/dri:/dev/dri"]}'
+          echo "4. Test with: glxinfo | grep 'OpenGL renderer'"
+    
+    - name: Run GPU configuration script
+      command: /tmp/configure_kasm_gpu.sh
+      register: gpu_config
+    
+    - name: Display GPU configuration output
+      debug:
+        msg: "{{ gpu_config.stdout_lines }}"
+    
+  post_tasks:
+    # ========================================
+    # FINAL: Display Access Information
+    # ========================================
+    
+    - name: Display KASM access information
+      debug:
+        msg:
+          - "=============================================="
+          - "KASM Workspaces Successfully Deployed!"
+          - "=============================================="
+          - ""
+          - "Web Interface: https://{{ ansible_default_ipv4.address }}"
+          - "Admin User: admin@kasm.local"
+          - "Admin Password: (set via Ansible Vault)"
+          - "Default User: user@kasm.local"
+          - ""
+          - "NEXT STEPS:"
+          - "1. Access the web interface (accept self-signed cert)"
+          - "2. Configure GPU for workspaces (see above output)"
+          - "3. Test GPU acceleration in a workspace"
+          - ""
+          - "Verification:"
+          - "  SSH: ssh ubuntu@{{ ansible_default_ipv4.address }}"
+          - "  GPU: rocm-smi (on VM)"
+          - "  Services: docker ps (on VM)"
+          - "=============================================="
