@@ -8,15 +8,9 @@ terraform {
 }
 
 provider "proxmox" {
-  endpoint = var.proxmox_api_url
-  username = var.proxmox_user
-  password = var.proxmox_password
-  insecure = var.proxmox_insecure
-  
-  ssh {
-    agent    = true
-    username = "root"
-  }
+  endpoint   = "https://192.168.1.198:8006/api2/json"
+  api_token  = var.proxmox_api_token
+  insecure   = true
 }
 
 resource "proxmox_virtual_environment_vm" "kasm_gpu_vm" {

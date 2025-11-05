@@ -1,26 +1,15 @@
+variable "proxmox_api_token" {
+  description = "Proxmox API token (format: user@realm!tokenid=secret)"
+  type        = string
+  sensitive   = true
+}
+
 variable "proxmox_api_url" {
   description = "Proxmox API URL"
   type        = string
   default     = "https://proxmox.local:8006"
 }
 
-variable "proxmox_user" {
-  description = "Proxmox API user (format: user@pam or user@pve)"
-  type        = string
-  default     = "root@pam"
-}
-
-variable "proxmox_password" {
-  description = "Proxmox API password"
-  type        = string
-  sensitive   = true
-}
-
-variable "proxmox_insecure" {
-  description = "Skip TLS verification for Proxmox API"
-  type        = bool
-  default     = true
-}
 
 variable "proxmox_node" {
   description = "Proxmox node name"
