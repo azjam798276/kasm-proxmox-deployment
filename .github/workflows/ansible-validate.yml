@@ -1,0 +1,118 @@
+name: Ansible Validation
+
+on:
+  push:
+    branches: [ main, develop ]
+    paths:
+      - 'ansible/**'
+      - '.github/workflows/ansible-validate.yml'
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'ansible/**'
+
+jobs:
+  lint:
+    name: Ansible Lint
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      
+      - name: Install Ansible and dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install ansible ansible-lint yamllint
+      
+      - name: Run yamllint
+        run: |
+          yamllint -c .yamllint ansible/
+        continue-on-error: true
+      
+      - name: Run ansible-lint
+        run: |
+          cd ansible
+          ansible-lint playbook.yml
+        continue-on-error: true
+      
+      - name: Validate playbook syntax
+        run: |
+          cd ansible
+          ansible-playbook playbook.yml --syntax-check
+      
+      - name: Check for unencrypted secrets
+        run: |
+          # Ensure no plaintext passwords in committed files
+          if grep -r -i "password.*:" ansible/ --include="*.yml" --exclude="*.example.yml" | grep -v "ANSIBLE_VAULT"; then
+            echo "❌ Found potential unencrypted passwords!"
+            exit 1
+          else
+            echo "✅ No unencrypted passwords found"
+          fi
+
+  test-playbook:
+    name: Test Playbook (Dry Run)
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      
+      - name: Install Ansible
+        run: |
+          python -m pip install --upgrade pip
+          pip install ansible
+      
+      - name: Create mock inventory
+        run: |
+          mkdir -p ansible/host_vars
+          cat > ansible/inventory-test.yml << 'EOF'
+          all:
+            children:
+              kasm_servers:
+                hosts:
+                  127.0.0.1:
+                    ansible_connection: local
+                    ansible_python_interpreter: /usr/bin/python3
+          EOF
+      
+      - name: Create mock vault variables
+        run: |
+          cat > ansible/host_vars/127.0.0.1.yml << 'EOF'
+          kasm_admin_password: "TestPassword123!"
+          kasm_user_password: "TestPassword123!"
+          EOF
+      
+      - name: Run playbook in check mode
+        run: |
+          cd ansible
+          ansible-playbook -i inventory-test.yml playbook.yml --check
+        continue-on-error: true
+
+  security:
+    name: Security Checks
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      
+      - name: Check for secrets in git history
+        run: |
+          # Install gitleaks
+          wget https://github.com/gitleaks/gitleaks/releases/download/v8.18.0/gitleaks_8.18.0_linux_x64.tar.gz
+          tar xzf gitleaks_8.18.0_linux_x64.tar.gz
+          
+          # Scan repository
+          ./gitleaks detect --source . --verbose

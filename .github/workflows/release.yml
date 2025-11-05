@@ -1,0 +1,116 @@
+name: Create Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    name: Create Release
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      
+      - name: Get version from tag
+        id: get_version
+        run: |
+          VERSION=${GITHUB_REF#refs/tags/v}
+          echo "version=$VERSION" >> $GITHUB_OUTPUT
+          echo "tag=${GITHUB_REF#refs/tags/}" >> $GITHUB_OUTPUT
+      
+      - name: Generate changelog
+        id: changelog
+        run: |
+          # Get commits since last tag
+          PREVIOUS_TAG=$(git describe --abbrev=0 --tags $(git rev-list --tags --skip=1 --max-count=1) 2>/dev/null || echo "")
+          
+          if [ -z "$PREVIOUS_TAG" ]; then
+            CHANGELOG=$(git log --pretty=format:"- %s (%h)" --no-merges)
+          else
+            CHANGELOG=$(git log ${PREVIOUS_TAG}..HEAD --pretty=format:"- %s (%h)" --no-merges)
+          fi
+          
+          # Save to file
+          echo "$CHANGELOG" > CHANGELOG.txt
+          
+          # Also set as output (escaped for JSON)
+          CHANGELOG_ESCAPED=$(echo "$CHANGELOG" | jq -Rs .)
+          echo "changelog=$CHANGELOG_ESCAPED" >> $GITHUB_OUTPUT
+      
+      - name: Create deployment package
+        run: |
+          # Create a release tarball
+          mkdir -p release
+          
+          # Copy essential files
+          cp -r terraform release/
+          cp -r ansible release/
+          cp -r scripts release/
+          cp -r docs release/
+          cp README.md SETUP.md QUICK_REFERENCE.md LICENSE release/
+          
+          # Remove sensitive or unnecessary files
+          rm -f release/terraform/terraform.tfvars
+          rm -f release/terraform/terraform.tfstate*
+          rm -f release/ansible/inventory.yml
+          rm -rf release/terraform/.terraform
+          
+          # Create tarball
+          tar czf kasm-proxmox-deployment-${{ steps.get_version.outputs.version }}.tar.gz -C release .
+          
+          # Create checksums
+          sha256sum kasm-proxmox-deployment-${{ steps.get_version.outputs.version }}.tar.gz > checksums.txt
+      
+      - name: Create Release
+        uses: softprops/action-gh-release@v1
+        with:
+          name: Release ${{ steps.get_version.outputs.tag }}
+          body: |
+            ## KASM Proxmox Deployment ${{ steps.get_version.outputs.tag }}
+            
+            ### What's Changed
+            ${{ steps.changelog.outputs.changelog }}
+            
+            ### Installation
+            
+            ```bash
+            # Download and extract
+            wget https://github.com/${{ github.repository }}/releases/download/${{ steps.get_version.outputs.tag }}/kasm-proxmox-deployment-${{ steps.get_version.outputs.version }}.tar.gz
+            tar xzf kasm-proxmox-deployment-${{ steps.get_version.outputs.version }}.tar.gz
+            cd kasm-proxmox-deployment-${{ steps.get_version.outputs.version }}
+            
+            # Follow SETUP.md for deployment
+            ```
+            
+            ### Checksums
+            
+            Verify the download:
+            ```bash
+            sha256sum -c checksums.txt
+            ```
+            
+            ### Documentation
+            
+            - [Complete Setup Guide](SETUP.md)
+            - [Quick Reference](QUICK_REFERENCE.md)
+            - [Troubleshooting](docs/troubleshooting.md)
+            
+            **Full Changelog**: https://github.com/${{ github.repository }}/compare/${{ steps.get_version.outputs.tag }}...HEAD
+          files: |
+            kasm-proxmox-deployment-${{ steps.get_version.outputs.version }}.tar.gz
+            checksums.txt
+          draft: false
+          prerelease: false
+      
+      - name: Update latest release info
+        run: |
+          echo "Release ${{ steps.get_version.outputs.tag }} created successfully!"
+          echo "Download URL: https://github.com/${{ github.repository }}/releases/download/${{ steps.get_version.outputs.tag }}/kasm-proxmox-deployment-${{ steps.get_version.outputs.version }}.tar.gz"

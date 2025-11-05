@@ -1,0 +1,113 @@
+name: Documentation Check
+
+on:
+  push:
+    branches: [ main, develop ]
+    paths:
+      - 'docs/**'
+      - '*.md'
+      - '.github/workflows/docs-check.yml'
+  pull_request:
+    branches: [ main ]
+    paths:
+      - 'docs/**'
+      - '*.md'
+
+jobs:
+  markdown-lint:
+    name: Markdown Lint
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      
+      - name: Markdown Lint
+        uses: articulate/actions-markdownlint@v1
+        with:
+          config: .markdownlint.json
+          files: '**/*.md'
+          ignore: node_modules
+        continue-on-error: true
+  
+  link-check:
+    name: Check Links
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      
+      - name: Link Checker
+        uses: lycheeverse/lychee-action@v1
+        with:
+          args: --verbose --no-progress '**/*.md' '**/*.html'
+          fail: false
+  
+  spelling:
+    name: Spell Check
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      
+      - name: Check Spelling
+        uses: rojopolis/spellcheck-github-actions@0.35.0
+        with:
+          config_path: .spellcheck.yml
+          task_name: Markdown
+        continue-on-error: true
+  
+  completeness:
+    name: Documentation Completeness Check
+    runs-on: ubuntu-latest
+    
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+      
+      - name: Check required documentation
+        run: |
+          echo "Checking for required documentation files..."
+          
+          REQUIRED_FILES=(
+            "README.md"
+            "SETUP.md"
+            "QUICK_REFERENCE.md"
+            "docs/proxmox-gpu-setup.md"
+            "docs/troubleshooting.md"
+            "docs/api-integration.md"
+          )
+          
+          MISSING=0
+          for file in "${REQUIRED_FILES[@]}"; do
+            if [ ! -f "$file" ]; then
+              echo "❌ Missing: $file"
+              MISSING=1
+            else
+              echo "✅ Found: $file"
+            fi
+          done
+          
+          if [ $MISSING -eq 1 ]; then
+            echo ""
+            echo "❌ Some required documentation files are missing!"
+            exit 1
+          else
+            echo ""
+            echo "✅ All required documentation files present"
+          fi
+      
+      - name: Check for TODO items
+        run: |
+          echo "Checking for TODO items in documentation..."
+          
+          TODO_COUNT=$(grep -r "TODO\|FIXME\|XXX" docs/ *.md 2>/dev/null | wc -l || echo 0)
+          
+          if [ $TODO_COUNT -gt 0 ]; then
+            echo "⚠️  Found $TODO_COUNT TODO items:"
+            grep -rn "TODO\|FIXME\|XXX" docs/ *.md 2>/dev/null || true
+          else
+            echo "✅ No TODO items found"
+          fi
