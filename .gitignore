@@ -68,3 +68,8 @@ pip-log.txt
 tmp/
 temp/
 *.tmp
+
+# Backup and temporary files
+*.bak
+flat-pack.sh
+FLAT_PACK_GENERATED.md

@@ -29,6 +29,12 @@ resource "proxmox_virtual_environment_vm" "kasm_gpu_vm" {
   bios    = "ovmf"
   machine = "q35"
   
+  # Add EFI disk for UEFI boot, critical for passthrough
+  efi_disk {
+    datastore_id = var.boot_disk_datastore
+    file_format  = "raw"
+  }
+  
   # CPU configuration
   cpu {
     cores   = var.vm_cores
