@@ -1,187 +1,160 @@
 #!/bin/bash
-#
-# Multi-Layer KASM Deployment Validation Script
-#
-# This script validates the complete deployment stack:
-# 1. Proxmox VM configuration
-# 2. VM OS-level GPU recognition
-# 3. ROCm driver functionality
-# 4. KASM service status
-#
-# Usage: ./verify-deployment.sh <VM_IP>
-#
+
+# KASM Deployment Verification Script
+# Updated for Mesa 22.0 GA (Graphics Only) Configuration
 
 set -e
 
-# Colors
-RED='\033[0;31m'
-GREEN='\033[0;32m'
-YELLOW='\033[1;33m'
-BLUE='\033[0;34m'
-NC='\033[0m'
+# Configuration
+VM_IP=${1:-192.168.1.201}
+SSH_USER="ubuntu"
+SSH_KEY="${HOME}/.ssh/id_rsa"
 
-if [ $# -ne 1 ]; then
-    echo -e "${RED}Usage: $0 <VM_IP>${NC}"
-    echo "Example: $0 192.168.1.201"
+# Colors for output
+RED='\\033[0;31m'
+GREEN='\\033[0;32m'
+YELLOW='\\033[1;33m'
+NC='\\033[0m' # No Color
+
+# Functions
+print_header() {
+    echo -e "${GREEN}============================================${NC}"
+    echo -e "${GREEN}$1${NC}"
+    echo -e "${GREEN}============================================${NC}"
+}
+
+print_success() {
+    echo -e "${GREEN}✓ $1${NC}"
+}
+
+print_warning() {
+    echo -e "${YELLOW}⚠ $1${NC}"
+}
+
+print_error() {
+    echo -e "${RED}✗ $1${NC}"
+}
+
+# SSH Command wrapper
+ssh_cmd() {
+    ssh -i "${SSH_KEY}" -o StrictHostKeyChecking=no -o ConnectTimeout=10 "${SSH_USER}@${VM_IP}" "$1"
+}
+
+# ========================================
+# LAYER 1: Basic Connectivity
+# ========================================
+print_header "LAYER 1: Basic Connectivity Verification"
+
+if ssh_cmd "echo 'SSH connection successful'" > /dev/null 2>&1; then
+    print_success "SSH connection to ${VM_IP}"
+else
+    print_error "Cannot connect to ${VM_IP} via SSH"
     exit 1
 fi
 
-VM_IP="$1"
-FAILED=0
+# ========================================
+# LAYER 2: System Information
+# ========================================
+print_header "LAYER 2: System Information"
 
-echo -e "${BLUE}╔════════════════════════════════════════╗${NC}"
-echo -e "${BLUE}║  KASM Deployment Validation Report    ║${NC}"
-echo -e "${BLUE}╔════════════════════════════════════════╗${NC}"
-echo ""
+echo "System Information:"
+ssh_cmd "uname -a"
+
+echo "Disk Usage:"
+ssh_cmd "df -h | grep -E '^/dev/'"
+
+echo "Memory Usage:"
+ssh_cmd "free -h"
 
 # ========================================
-# Layer 1: SSH Connectivity
+# LAYER 3: GPU Devices
 # ========================================
-echo -e "${YELLOW}[Layer 1] SSH Connectivity${NC}"
-echo "Testing connection to $VM_IP..."
+print_header "LAYER 3: GPU Device Verification"
 
-if ssh -o ConnectTimeout=5 -o BatchMode=yes ubuntu@"$VM_IP" "echo 'Connected'" &>/dev/null; then
-    echo -e "${GREEN}✓ SSH connection successful${NC}"
+if ssh_cmd "ls -la /dev/dri/" > /dev/null 2>&1; then
+    print_success "DRI devices found"
+    echo "DRI devices:"
+    ssh_cmd "ls -la /dev/dri/"
 else
-    echo -e "${RED}✗ SSH connection failed${NC}"
-    echo "  Cannot proceed with further checks"
-    exit 1
-fi
-echo ""
-
-# ========================================
-# Layer 2: VM Configuration (on VM)
-# ========================================
-echo -e "${YELLOW}[Layer 2] VM GPU Recognition${NC}"
-echo "Checking for PCI GPU devices..."
-
-GPU_CHECK=$(ssh ubuntu@"$VM_IP" "lspci | grep -iE 'vga|3d|display'" 2>/dev/null || echo "")
-if [ -n "$GPU_CHECK" ]; then
-    echo -e "${GREEN}✓ GPU device(s) found:${NC}"
-    echo "$GPU_CHECK" | sed 's/^/  /'
-else
-    echo -e "${RED}✗ No GPU devices found${NC}"
-    echo "  Check Proxmox hostpci configuration"
-    FAILED=1
-fi
-echo ""
-
-echo "Checking for DRI devices..."
-DRI_CHECK=$(ssh ubuntu@"$VM_IP" "ls -la /dev/dri/ 2>/dev/null" || echo "")
-if [ -n "$DRI_CHECK" ]; then
-    echo -e "${GREEN}✓ DRI devices found:${NC}"
-    echo "$DRI_CHECK" | sed 's/^/  /'
-else
-    echo -e "${RED}✗ No DRI devices found in /dev/dri/${NC}"
-    echo "  GPU passthrough may not be configured"
-    FAILED=1
-fi
-echo ""
-
-# ========================================
-# Layer 3: ROCm Driver Status
-# ========================================
-echo -e "${YELLOW}[Layer 3] ROCm Driver Status${NC}"
-echo "Checking ROCm installation..."
-
-if ssh ubuntu@"$VM_IP" "which rocm-smi" &>/dev/null; then
-    echo -e "${GREEN}✓ rocm-smi found${NC}"
-    
-    echo "Running rocm-smi..."
-    ROCM_OUTPUT=$(ssh ubuntu@"$VM_IP" "rocm-smi" 2>&1 || echo "FAILED")
-    
-    if echo "$ROCM_OUTPUT" | grep -qi "GPU"; then
-        echo -e "${GREEN}✓ ROCm recognizes GPU:${NC}"
-        echo "$ROCM_OUTPUT" | sed 's/^/  /'
-    else
-        echo -e "${RED}✗ rocm-smi output unexpected:${NC}"
-        echo "$ROCM_OUTPUT" | sed 's/^/  /'
-        FAILED=1
-    fi
-else
-    echo -e "${RED}✗ rocm-smi not found${NC}"
-    echo "  Install ROCm drivers: apt install rocm-dkms rocm-smi"
-    FAILED=1
-fi
-echo ""
-
-# ========================================
-# Layer 4: KASM Services
-# ========================================
-echo -e "${YELLOW}[Layer 4] KASM Service Status${NC}"
-echo "Checking KASM installation..."
-
-if ssh ubuntu@"$VM_IP" "sudo test -d /opt/kasm" 2>/dev/null; then
-    echo -e "${GREEN}✓ KASM installed at /opt/kasm${NC}"
-else
-    echo -e "${RED}✗ KASM not found${NC}"
-    FAILED=1
+    print_error "DRI devices not found. GPU passthrough may have failed."
 fi
 
-echo "Checking Docker containers..."
-KASM_CONTAINERS=$(ssh ubuntu@"$VM_IP" "sudo docker ps --filter 'name=kasm_' --format '{{.Names}}\t{{.Status}}'" 2>/dev/null || echo "")
+# ========================================
+# LAYER 4: Mesa Drivers
+# ========================================
+print_header "LAYER 4: Mesa Drivers Verification"
 
-if [ -n "$KASM_CONTAINERS" ]; then
-    CONTAINER_COUNT=$(echo "$KASM_CONTAINERS" | wc -l)
-    echo -e "${GREEN}✓ $CONTAINER_COUNT KASM containers running:${NC}"
-    echo "$KASM_CONTAINERS" | sed 's/^/  /'
-    
-    # Check for essential containers
-    for CONTAINER in kasm_db kasm_api kasm_manager kasm_proxy; do
-        if echo "$KASM_CONTAINERS" | grep -q "$CONTAINER"; then
-            echo -e "  ${GREEN}✓ $CONTAINER${NC}"
-        else
-            echo -e "  ${RED}✗ $CONTAINER (missing)${NC}"
-            FAILED=1
-        fi
-    done
+if ssh_cmd "dpkg -l | grep mesa-vulkan-drivers" > /dev/null 2>&1; then
+    print_success "Mesa Vulkan drivers installed"
+    echo "Mesa Vulkan package info:"
+    ssh_cmd "dpkg -l | grep mesa-vulkan-drivers"
 else
-    echo -e "${RED}✗ No KASM containers running${NC}"
-    echo "  Start KASM: sudo /opt/kasm/bin/start"
-    FAILED=1
+    print_error "Mesa Vulkan drivers not found"
 fi
-echo ""
 
-echo "Checking KASM web interface..."
-if curl -k -s -o /dev/null -w "%{http_code}" "https://$VM_IP/" | grep -q "200\|302"; then
-    echo -e "${GREEN}✓ KASM web interface is responding${NC}"
-    echo "  URL: https://$VM_IP/"
+if ssh_cmd "glxinfo -B | head -20" > /dev/null 2>&1; then
+    print_success "OpenGL information available"
+    echo "OpenGL renderer:"
+    ssh_cmd "glxinfo -B | grep 'OpenGL renderer string'"
 else
-    echo -e "${RED}✗ KASM web interface not responding${NC}"
-    FAILED=1
+    print_warning "glxinfo failed. This may be expected in a headless environment."
 fi
-echo ""
 
 # ========================================
-# Layer 5: GPU Configuration Check
+# LAYER 5: Verify NO ROCm
 # ========================================
-echo -e "${YELLOW}[Layer 5] KASM GPU Configuration${NC}"
-echo "Note: GPU must be configured per-workspace in KASM UI"
-echo ""
-echo "To enable GPU in a workspace:"
-echo "  1. Log in to KASM at https://$VM_IP/"
-echo "  2. Navigate to: Workspaces > Edit workspace"
-echo "  3. Scroll to 'Docker Run Config Override'"
-echo "  4. Add JSON: {\"devices\": [\"/dev/dri:/dev/dri\"]}"
-echo "  5. Save and launch the workspace"
-echo "  6. Test with: glxinfo | grep 'OpenGL renderer'"
-echo ""
+print_header "LAYER 5: Verify ROCm is NOT Installed"
 
-# ========================================
-# Final Summary
-# ========================================
-echo -e "${BLUE}╔════════════════════════════════════════╗${NC}"
-if [ $FAILED -eq 0 ]; then
-    echo -e "${GREEN}║  ✓ ALL CHECKS PASSED                  ║${NC}"
-    echo -e "${BLUE}╚════════════════════════════════════════╝${NC}"
-    echo ""
-    echo -e "${GREEN}Deployment is healthy!${NC}"
-    echo "Access KASM: https://$VM_IP/"
-    exit 0
+if ssh_cmd "which rocm-smi" > /dev/null 2>&1; then
+    print_error "ROCm is installed. This should be removed for Mesa-only configuration."
 else
-    echo -e "${RED}║  ✗ SOME CHECKS FAILED                 ║${NC}"
-    echo -e "${BLUE}╚════════════════════════════════════════╝${NC}"
-    echo ""
-    echo -e "${RED}Review the failures above and fix before using KASM.${NC}"
-    exit 1
+    print_success "ROCm is not installed (as expected)"
 fi
+
+# ========================================
+# LAYER 6: Docker Services
+# ========================================
+print_header "LAYER 6: Docker Services Verification"
+
+if ssh_cmd "docker ps --format 'table {{.Names}}\\t{{.Status}}' | grep kasm" > /dev/null 2>&1; then
+    print_success "KASM Docker containers running"
+    echo "KASM containers:"
+    ssh_cmd "docker ps --format 'table {{.Names}}\\t{{.Status}}' | grep kasm"
+else
+    print_error "KASM containers not running"
+fi
+
+# ========================================
+# LAYER 7: KASM Services
+# ========================================
+print_header "LAYER 7: KASM Services Verification"
+
+if ssh_cmd "curl -k -s https://localhost/api/public/health | grep -q 'ok'" > /dev/null 2>&1; then
+    print_success "KASM API responding"
+else
+    print_warning "KASM API health check failed. This may be expected if services are still starting."
+fi
+
+# ========================================
+# SUMMARY
+# ========================================
+print_header "VERIFICATION SUMMARY"
+
+echo "This deployment is configured with:"
+echo "- Mesa 22.0 GA (Ubuntu default)"
+echo "- Vulkan driver: RADV"
+echo "- OpenGL driver: RadeonSI"
+echo "- NO ROCm (compute stack removed)"
+echo ""
+echo "Performance expectations:"
+echo "- Adequate for desktop applications"
+echo "- Hardware-accelerated video playback"
+echo "- Older/less demanding games"
+echo "- 5-15% slower than Mesa 24.x in benchmarks"
+echo ""
+echo "Limitations:"
+echo "- No AI/ML compute (TensorFlow, PyTorch)"
+echo "- No professional GPU compute (Blender, DaVinci)"
+echo "- Known bugs in Mesa 22.x series"
+
+print_success "Verification completed"

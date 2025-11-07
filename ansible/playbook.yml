@@ -1,12 +1,12 @@
 ---
-- name: Deploy KASM Workspaces with AMD GPU Support (Mesa 22.0 GA, Graphics Only)
+- name: Deploy KASM Workspaces with AMD GPU Graphics (Mesa Only)
   hosts: kasm_servers
   become: yes
   gather_facts: yes
   
   vars:
     kasm_version: "1.18.0"
-    kasm_download_url: "https://kasm-static-content.s3.amazonaws.com/kasm_release_{{ kasm_version }}.09f70a.tar.gz"
+    kasm_download_url: "https://kasm-static-content.s3.amazonaws.com/kasm_release_{{ kasm_version }}.06bf37.tar.gz"
     kasm_install_dir: "/tmp/kasm_install"
     
   pre_tasks:
@@ -24,39 +24,25 @@
   
   tasks:
     # ========================================
-    # PHASE 1: Mesa Graphics Stack (GA)
+    # PHASE 1: Mesa Graphics Drivers Installation (No ROCm)
     # ========================================
-    # Note: Ubuntu 22.04 ships with Mesa 22.0 by default
-    # We just ensure the packages are installed
     
-    - name: Install Mesa Vulkan drivers (RADV) for graphics
+    - name: Install Mesa graphics drivers (Ubuntu 22.04 default)
       apt:
         name:
-          - mesa-vulkan-drivers      # RADV Vulkan driver for AMD GPUs
-          - mesa-utils               # glxinfo, glxgears for testing
-          - libgl1-mesa-dri          # OpenGL DRI drivers
-          - libglx-mesa0             # GLX support
+          - mesa-vulkan-drivers  # RADV Vulkan driver
+          - mesa-utils           # For testing (glxinfo)
+          - libgl1-mesa-dri      # OpenGL driver
+          - libgl1-mesa-glx      # OpenGL library
+          - vainfo               # VA-API info utility
+          - vdpau-driver-all     # VDPAU drivers
         state: present
-      register: mesa_install
-      tags: graphics
     
     - name: Add ubuntu user to render and video groups (for GPU access)
       user:
         name: ubuntu
         groups: render,video
         append: yes
-      tags: graphics
-    
-    - name: Display Mesa version information
-      command: dpkg -l mesa-vulkan-drivers
-      register: mesa_version
-      changed_when: false
-      tags: graphics
-    
-    - name: Show installed Mesa version
-      debug:
-        msg: "{{ mesa_version.stdout_lines }}"
-      tags: graphics
     
     # ========================================
     # PHASE 2: Docker Installation
@@ -71,13 +57,11 @@
           - gnupg
           - lsb-release
         state: present
-      tags: docker
     
     - name: Add Docker GPG key
       apt_key:
         url: https://download.docker.com/linux/ubuntu/gpg
         state: present
-      tags: docker
     
     - name: Add Docker repository
       apt_repository:
@@ -85,7 +69,6 @@
         filename: docker
         state: present
         update_cache: yes
-      tags: docker
     
     - name: Install Docker
       apt:
@@ -95,14 +78,12 @@
           - containerd.io
           - docker-compose-plugin
         state: present
-      tags: docker
     
     - name: Ensure Docker service is running
       systemd:
         name: docker
         state: started
         enabled: yes
-      tags: docker
     
     # ========================================
     # PHASE 3: KASM Workspaces Installation
@@ -113,14 +94,12 @@
         path: "{{ kasm_install_dir }}"
         state: directory
         mode: '0755'
-      tags: kasm
     
     - name: Download KASM release
       get_url:
         url: "{{ kasm_download_url }}"
         dest: "{{ kasm_install_dir }}/kasm_release.tar.gz"
         mode: '0644'
-      tags: kasm
     
     - name: Extract KASM release
       unarchive:
@@ -128,21 +107,19 @@
         dest: "{{ kasm_install_dir }}"
         remote_src: yes
         creates: "{{ kasm_install_dir }}/kasm_release"
-      tags: kasm
     
     - name: Run KASM installation (Declarative & Idempotent)
       shell: |
         cd {{ kasm_install_dir }}/kasm_release
-        bash install.sh \
-          --accept-eula \
-          --swap-size 8192 \
-          --admin-password "{{ kasm_admin_password }}" \
+        bash install.sh \\
+          --accept-eula \\
+          --swap-size 8192 \\
+          --admin-password "{{ kasm_admin_password }}" \\
           --user-password "{{ kasm_user_password }}"
       args:
         creates: /opt/kasm
       register: kasm_install
-      no_log: true
-      tags: kasm
+      no_log: true  # Don't log passwords
     
     - name: Wait for KASM services to start
       wait_for:
@@ -150,112 +127,75 @@
         delay: 10
         timeout: 60
       when: kasm_install.changed
-      tags: kasm
     
     - name: Verify KASM services are running
-      command: docker ps --filter "name=kasm_" --format 'table {% raw %}{{.Names}}{% endraw %}\t{% raw %}{{.Status}}{% endraw %}'
+      command: docker ps --filter "name=kasm_" --format "table {{.Names}}\\t{{.Status}}"
       register: kasm_services
       changed_when: false
-      tags: kasm
     
     - name: Display KASM services status
       debug:
         msg: "{{ kasm_services.stdout_lines }}"
-      tags: kasm
     
     # ========================================
-    # PHASE 4: AMD GPU Configuration for KASM
+    # PHASE 4: AMD GPU Configuration for KASM (Graphics Only)
     # ========================================
     
     - name: Check for DRI devices
       stat:
         path: /dev/dri
       register: dri_check
-      tags: gpu
     
     - name: Fail if DRI devices not found
       fail:
         msg: "GPU passthrough failed - /dev/dri not found. Check Proxmox hostpci configuration."
       when: not dri_check.stat.exists
-      tags: gpu
     
     - name: Get DRI device permissions
       command: ls -la /dev/dri/
       register: dri_devices
       changed_when: false
-      tags: gpu
     
     - name: Display DRI devices
       debug:
         msg: "{{ dri_devices.stdout_lines }}"
-      tags: gpu
     
-    - name: Create GPU configuration info script
+    - name: Create KASM GPU configuration script
       copy:
-        dest: /tmp/gpu_config_info.sh
+        dest: /tmp/configure_kasm_gpu.sh
         mode: '0755'
         content: |
           #!/bin/bash
-          echo "========================================="
-          echo "AMD GPU Configuration for KASM"
-          echo "========================================="
-          echo ""
+          # This script configures KASM workspaces for AMD GPU access (Graphics Only)
+          # It modifies the Docker Run Config to pass DRI devices
           
-          echo "Graphics Stack: Mesa 22.0 (Ubuntu 22.04 GA)"
-          echo "Driver: RADV (Vulkan) + RadeonSI (OpenGL)"
-          echo "Compute Stack: None (Graphics only)"
-          echo ""
+          set -e
           
-          echo "GPU Detection:"
-          lspci | grep -i vga || echo "  No VGA device found"
-          echo ""
+          echo "Waiting for KASM API to be ready..."
+          sleep 10
           
-          echo "DRI Devices:"
-          ls -la /dev/dri/ | grep -E 'card|render' || echo "  No DRI devices"
-          echo ""
+          # Get API token (requires admin credentials)
+          API_URL="https://localhost/api/public"
           
-          echo "Mesa Version:"
-          dpkg -l | grep mesa-vulkan-drivers | awk '{print $2, $3}'
-          echo ""
+          # Note: Full GPU configuration requires using KASM API or web UI
+          # This is documented in the post-installation steps
           
-          echo "========================================="
-          echo "NEXT STEPS:"
-          echo "========================================="
-          echo ""
-          echo "1. Log in to KASM: https://{{ ansible_default_ipv4.address }}"
-          echo ""
-          echo "2. Configure GPU for workspaces:"
-          echo "   Workspaces > Edit > Docker Run Config:"
+          echo "KASM is ready for GPU configuration"
+          echo "Complete GPU setup via KASM Admin UI:"
+          echo "1. Log in to https://{{ ansible_default_ipv4.address }}"
+          echo "2. Go to Workspaces > Edit workspace"
+          echo "3. Add to Docker Run Config:"
           echo '   {"devices": ["/dev/dri:/dev/dri"]}'
-          echo ""
-          echo "3. Test GPU in workspace:"
-          echo "   glxinfo | grep 'OpenGL renderer'"
-          echo "   Expected: AMD Radeon (RADV, gfx90c)"
-          echo "   NOT: llvmpipe (software rendering)"
-          echo ""
-          echo "========================================="
-          echo "Limitations (No ROCm/Compute):"
-          echo "========================================="
-          echo ""
-          echo "✅ Available: Vulkan gaming, OpenGL graphics"
-          echo "❌ NOT Available: OpenCL, ROCm, TensorFlow GPU"
-          echo ""
-          echo "This is a GRAPHICS-ONLY configuration."
-          echo "For AI/ML compute, you need ROCm stack."
-          echo "========================================="
-      tags: gpu
+          echo "4. Test with: glxinfo | grep 'OpenGL renderer'"
     
-    - name: Display GPU configuration info
-      command: /tmp/gpu_config_info.sh
-      register: gpu_info
-      changed_when: false
-      tags: gpu
+    - name: Run GPU configuration script
+      command: /tmp/configure_kasm_gpu.sh
+      register: gpu_config
     
-    - name: Show GPU info
+    - name: Display GPU configuration output
       debug:
-        msg: "{{ gpu_info.stdout_lines }}"
-      tags: gpu
-  
+        msg: "{{ gpu_config.stdout_lines }}"
+    
   post_tasks:
     # ========================================
     # FINAL: Display Access Information
@@ -266,7 +206,6 @@
         msg:
           - "=============================================="
           - "KASM Workspaces Successfully Deployed!"
-          - "Mesa 22.0 GA Stack (Graphics Only)"
           - "=============================================="
           - ""
           - "Web Interface: https://{{ ansible_default_ipv4.address }}"
@@ -274,30 +213,19 @@
           - "Admin Password: (set via Ansible Vault)"
           - "Default User: user@kasm.local"
           - ""
-          - "DRIVER STACK:"
-          - "  Graphics: Mesa 22.0 (Ubuntu 22.04 GA)"
-          - "  Vulkan: RADV (open-source AMD driver)"
-          - "  OpenGL: RadeonSI"
-          - "  Compute: None (no ROCm)"
-          - ""
-          - "USE CASE:"
-          - "  ✅ Desktop applications"
-          - "  ✅ Web browsing with GPU acceleration"
-          - "  ✅ Light gaming (older/less demanding games)"
-          - "  ✅ Video playback"
-          - "  ❌ AI/ML workloads (no OpenCL/ROCm)"
-          - "  ❌ Latest demanding games (use Mesa 24.x for better performance)"
+          - "GPU Configuration:"
+          - "- Mesa 22.0 GA (Ubuntu default)"
+          - "- Vulkan driver: RADV"
+          - "- OpenGL driver: RadeonSI"
+          - "- NO ROCm (compute stack removed)"
           - ""
           - "NEXT STEPS:"
-          - "1. Access the web interface (accept self-signed cert)"
-          - "2. Configure GPU for workspaces (see output above)"
-          - "3. Launch workspace and test GPU"
+          - "1. Access to web interface (accept self-signed cert)"
+          - "2. Configure GPU for workspaces (see above output)"
+          - "3. Test GPU acceleration in a workspace"
           - ""
           - "Verification:"
           - "  SSH: ssh ubuntu@{{ ansible_default_ipv4.address }}"
-          - "  GPU: lspci | grep VGA"
-          - "  Mesa: dpkg -l | grep mesa-vulkan-drivers"
-          - "  Services: docker ps"
+          - "  GPU: glxinfo | grep 'OpenGL renderer' (on VM)"
+          - "  Services: docker ps (on VM)"
           - "=============================================="
-      tags: final
-
